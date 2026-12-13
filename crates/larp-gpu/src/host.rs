@@ -1740,13 +1740,26 @@ pub(crate) const HITCH_REFLEX: usize = 6;
 pub(crate) const HITCH_FRAME_WAIT: usize = 7;
 pub(crate) const HITCH_HEAPFEED: usize = 8;
 pub(crate) const HITCH_PSO_WAIT: usize = 9;
-static HITCH_US: [std::sync::atomic::AtomicU64; 10] = [const { std::sync::atomic::AtomicU64::new(0) }; 10];
+/// Diagnostic build (issue #1223): giving back the slots of ended sets of
+/// per-frame views (`crate::descriptor::stage`), and how many views.
+pub(crate) const HITCH_STAGE_FREE: usize = 10;
+pub(crate) const HITCH_STAGE_VIEWS: usize = 11;
+static HITCH_US: [std::sync::atomic::AtomicU64; 12] = [const { std::sync::atomic::AtomicU64::new(0) }; 12];
 static HITCH_DRAWN_PREV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[inline]
 pub(crate) fn note_hitch_us(slot: usize, us: u64) {
     if us > 0 && hitch_threshold_us() != 0 {
         HITCH_US[slot].fetch_add(us, Ordering::Relaxed);
+    }
+}
+
+/// Diagnostic build (issue #1223): `views` per-frame views given back in `us`.
+#[inline]
+pub(crate) fn note_stage_free(us: u64, views: u64) {
+    if hitch_threshold_us() != 0 {
+        HITCH_US[HITCH_STAGE_FREE].fetch_add(us, Ordering::Relaxed);
+        HITCH_US[HITCH_STAGE_VIEWS].fetch_add(views, Ordering::Relaxed);
     }
 }
 
@@ -15021,6 +15034,8 @@ impl Meter {
                     frame_wait_ms = format_args!("{:.1}", h_us[HITCH_FRAME_WAIT] as f64 / 1e3),
                     heapfeed_ms = format_args!("{:.1}", h_us[HITCH_HEAPFEED] as f64 / 1e3),
                     pso_wait_ms = format_args!("{:.1}", h_us[HITCH_PSO_WAIT] as f64 / 1e3),
+                    stage_free_ms = format_args!("{:.1}", h_us[HITCH_STAGE_FREE] as f64 / 1e3),
+                    stage_views = h_us[HITCH_STAGE_VIEWS],
                     copies_ms = format_args!("{:.1}", copies[0] as f64 / 1e3),
                     copies_mb = format_args!("{:.2}", copies[1] as f64 / 1e6),
                     copyback_ms = format_args!("{:.1}", back[0] as f64 / 1e3),

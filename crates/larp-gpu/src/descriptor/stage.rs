@@ -402,6 +402,18 @@ struct SetInner {
 /// they ended and slots they held, since the start.
 static SETS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static SERIALS: AtomicU64 = AtomicU64::new(1);
+
+/// Diagnostic build (issue #1223): whether a set's per-frame views are made
+/// null when its slots are given back (0.7.0 does; `LARP_STAGE_NULL=0`
+/// gives them back as 0.6.3 did). Read once.
+fn null_on_free() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_STAGE_NULL").map_or(true, |v| v.trim() != "0");
+        tracing::info!(null_on_free = on, "staged views: diagnostic build for issue #1223 (LARP_STAGE_NULL)");
+        on
+    })
+}
 /// The sets not ended: what a change looks through ([`changed`]).
 static OPEN_SETS: Mutex<Vec<Weak<FrameSet>>> = Mutex::new(Vec::new());
 /// The memory every set's views lie in, since the start: from the lowest
@@ -555,13 +567,24 @@ impl Drop for Ended {
         if let Some(heap) = heap()
             && !slots.is_empty()
         {
-            for f in &framed {
-                // Per-frame views describe placed memory inline. Their title object is never needed.
-                super::host::null_for(&f.view, cpu(heap, f.slot));
-                super::host::write_shift(heap.shifts.as_deref(), f.index, 0);
-                heap.framed[f.slot as usize].store(std::ptr::null_mut(), Relaxed);
+            // Diagnostic build (issue #1223): the time and the views of this
+            // give-back are shown in the hitch line, and `LARP_STAGE_NULL=0`
+            // gives the slots back as 0.6.3 did, without making them null.
+            let began = std::time::Instant::now();
+            if null_on_free() {
+                for f in &framed {
+                    // Per-frame views describe placed memory inline. Their title object is never needed.
+                    super::host::null_for(&f.view, cpu(heap, f.slot));
+                    super::host::write_shift(heap.shifts.as_deref(), f.index, 0);
+                    heap.framed[f.slot as usize].store(std::ptr::null_mut(), Relaxed);
+                }
+            } else {
+                for f in &framed {
+                    heap.framed[f.slot as usize].store(std::ptr::null_mut(), Relaxed);
+                }
             }
             heap.free.lock().unwrap_or_else(|e| e.into_inner()).extend(slots);
+            crate::host::note_stage_free(began.elapsed().as_micros() as u64, framed.len() as u64);
         }
         drop(framed);
         // A running submission may still read them.
